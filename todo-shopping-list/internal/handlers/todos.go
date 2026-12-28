@@ -79,14 +79,13 @@ func (h *Handler) handleCreateTodoList(w http.ResponseWriter, r *http.Request) {
 	if dbError(w, h.db.CreateTodoList(list)) {
 		return
 	}
-	http.Redirect(w, r, redirectURL(r, "/todos/"+strconv.FormatInt(list.ID, 10)), http.StatusSeeOther)
+	navigate(w, r, "/todos/"+strconv.FormatInt(list.ID, 10))
 }
 
 func (h *Handler) handleTodoDetail(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	list, err := h.db.GetTodoList(id)
-	if err != nil {
-		http.Error(w, "List not found", http.StatusNotFound)
+	if lookupError(w, err, "List not found") {
 		return
 	}
 	items, err := h.db.GetTodoItems(id)
@@ -175,7 +174,7 @@ func (h *Handler) handleUpdateTodoList(w http.ResponseWriter, r *http.Request) {
 	if dbError(w, h.db.UpdateTodoList(list)) {
 		return
 	}
-	http.Redirect(w, r, redirectURL(r, "/todos/"+strconv.FormatInt(id, 10)), http.StatusSeeOther)
+	reload(w, r, "/todos/"+strconv.FormatInt(id, 10), "view")
 }
 
 func (h *Handler) handleDeleteTodoList(w http.ResponseWriter, r *http.Request) {
@@ -183,11 +182,14 @@ func (h *Handler) handleDeleteTodoList(w http.ResponseWriter, r *http.Request) {
 	if dbError(w, h.db.DeleteTodoList(id)) {
 		return
 	}
-	http.Redirect(w, r, redirectURL(r, "/todos"), http.StatusSeeOther)
+	navigate(w, r, "/todos")
 }
 
 func (h *Handler) handleCreateTodoItem(w http.ResponseWriter, r *http.Request) {
 	listID, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if _, err := h.db.GetTodoList(listID); lookupError(w, err, "List not found") {
+		return
+	}
 	r.ParseForm()
 	title, ok := requiredField(w, r, "title", "Title")
 	if !ok {
@@ -218,8 +220,7 @@ func (h *Handler) handleUpdateTodoItem(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 
 	item, err := h.db.GetTodoItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 
@@ -261,8 +262,7 @@ func (h *Handler) handleUpdateTodoItem(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleDeleteTodoItem(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetTodoItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	if dbError(w, h.db.DeleteTodoItem(itemID)) {
@@ -271,24 +271,10 @@ func (h *Handler) handleDeleteTodoItem(w http.ResponseWriter, r *http.Request) {
 	h.renderTodoItems(w, r, item.ListID)
 }
 
-func (h *Handler) handleToggleTodoItem(w http.ResponseWriter, r *http.Request) {
-	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
-	item, err := h.db.GetTodoItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
-		return
-	}
-	if dbError(w, h.db.ToggleTodoItem(itemID)) {
-		return
-	}
-	h.renderTodoItems(w, r, item.ListID)
-}
-
 func (h *Handler) handleSetTodoItemStatus(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetTodoItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	status := r.FormValue("status")
@@ -305,8 +291,7 @@ func (h *Handler) handleSetTodoItemStatus(w http.ResponseWriter, r *http.Request
 func (h *Handler) handleSetTodoItemTags(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetTodoItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	r.ParseForm()
@@ -353,8 +338,7 @@ func (h *Handler) renderTodoItems(w http.ResponseWriter, r *http.Request, listID
 func (h *Handler) handleGetTodoItemEdit(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetTodoItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	tags, err := h.db.GetTags()

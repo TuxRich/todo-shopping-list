@@ -1,3 +1,24 @@
+// showError tells the user an action failed, using the server's own message when
+// it is plain text rather than an error page from something in between.
+function showError(text) {
+    text = (text || '').trim();
+    alert(/^[^<]{1,200}$/.test(text) ? text : 'Could not reach the server. Please try again.');
+}
+
+// request is fetch, except that error responses also show a message and reject.
+function request(url, options) {
+    return fetch(url, options).then(function (r) {
+        if (r.ok) return r;
+        return r.text().then(function (text) {
+            showError(text);
+            throw new Error(text);
+        });
+    }, function (err) {
+        showError();
+        throw err;
+    });
+}
+
 function initTodoSortable() {
     var el = document.getElementById('todo-sortable');
     if (!el || Sortable.get(el)) return;
@@ -10,8 +31,7 @@ function initTodoSortable() {
             var ids = Array.from(el.querySelectorAll('[data-id]')).map(function(item) {
                 return item.getAttribute('data-id');
             });
-            var listId = window.location.pathname.split('/').pop();
-            fetch('todos/' + listId + '/reorder', {
+            request('todos/' + encodeURIComponent(el.dataset.listId) + '/reorder', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({item_ids: ids.map(Number)})
@@ -46,7 +66,7 @@ function initTodoBoard() {
                 var ids = Array.from(board.querySelectorAll('.board-card')).map(function (card) {
                     return Number(card.dataset.id);
                 });
-                var reorder = fetch('todos/' + encodeURIComponent(listId) + '/reorder', {
+                var reorder = request('todos/' + encodeURIComponent(listId) + '/reorder', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({item_ids: ids})
@@ -77,8 +97,7 @@ function initShoppingSortable() {
             var ids = Array.from(el.querySelectorAll('[data-id]')).map(function(item) {
                 return item.getAttribute('data-id');
             });
-            var listId = window.location.pathname.split('/').pop();
-            fetch('shopping/' + listId + '/reorder', {
+            request('shopping/' + encodeURIComponent(el.dataset.listId) + '/reorder', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({item_ids: ids.map(Number)})
@@ -96,14 +115,14 @@ function selectHistoryItem(btn) {
         qtyInput.value = btn.dataset.quantity;
     }
     var unitInput = form.querySelector('input[name="unit"]');
-    if (unitInput && btn.dataset.unit) {
-        unitInput.value = btn.dataset.unit;
+    if (unitInput) {
+        unitInput.value = btn.dataset.unit || '';
     }
     document.getElementById('history-results').classList.add('hidden');
 }
 
 function editTodoItem(itemId) {
-    fetch('todos/items/' + itemId)
+    request('todos/items/' + itemId)
         .then(function(r) { return r.text(); })
         .then(function(html) {
             document.getElementById('edit-item-content').innerHTML = html;
@@ -113,7 +132,7 @@ function editTodoItem(itemId) {
 }
 
 function editShoppingItem(itemId) {
-    fetch('shopping/items/' + itemId)
+    request('shopping/items/' + itemId)
         .then(function(r) { return r.text(); })
         .then(function(html) {
             var modal = document.getElementById('edit-shopping-modal');
@@ -195,8 +214,8 @@ function showEditModal(html, values) {
     htmx.process(content);
 }
 
-(function() {
-    var timer = null;
+function installHistorySearch() {
+    var timer = null, latest = 0;
     document.addEventListener('input', function(e) {
         if (e.target.id !== 'item-name-input') return;
         var q = e.target.value.trim();
@@ -204,6 +223,7 @@ function showEditModal(html, values) {
         if (!results) return;
 
         clearTimeout(timer);
+        var search = ++latest;
         if (q.length === 0) {
             results.classList.add('hidden');
             results.innerHTML = '';
@@ -211,8 +231,9 @@ function showEditModal(html, values) {
         }
         timer = setTimeout(function() {
             fetch('shopping/history/search?name=' + encodeURIComponent(q))
-                .then(function(r) { return r.text(); })
+                .then(function(r) { return r.ok ? r.text() : ''; })
                 .then(function(html) {
+                    if (search !== latest) return;
                     results.innerHTML = html;
                     if (html.trim()) {
                         results.classList.remove('hidden');
@@ -222,16 +243,25 @@ function showEditModal(html, values) {
                 });
         }, 300);
     });
-})();
+    // Once the item is added, a search still pending must not reopen the list.
+    document.addEventListener('submit', function(e) {
+        if (!e.target.querySelector('#item-name-input')) return;
+        clearTimeout(timer);
+        latest++;
+    });
+}
 
 // Bind drag and drop whenever content appears: htmx.onLoad runs on the first
 // page load and again after every swap. Inline scripts in the partials could
 // not do this, because on a full page load they ran before this file defined
 // the init functions. Each init skips elements that are already bound, so the
 // repeat runs are harmless, and the flag stops hx-boost navigations (which
-// re-run this file) from registering the hook again.
-if (!window.sortableHookInstalled) {
-    window.sortableHookInstalled = true;
+// re-run this file) from registering any of these page-wide hooks again.
+if (!window.pageHooksInstalled) {
+    window.pageHooksInstalled = true;
+    installHistorySearch();
+    document.addEventListener('htmx:responseError', function (e) { showError(e.detail.xhr.responseText); });
+    document.addEventListener('htmx:sendError', function () { showError(); });
     htmx.onLoad(function () {
         if (typeof Sortable === 'undefined') return;
         initTodoSortable();

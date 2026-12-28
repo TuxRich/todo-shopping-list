@@ -1,3 +1,31 @@
+## 1.3.0
+
+**Fixed**
+
+- Tags can be selected again: clicking a tag changed its color but never saved it, both when adding and when editing. Tags picked in earlier versions need to be set again
+- Creating or deleting a list now updates the address, so refreshing works and drag-and-drop order is saved on a new list; renaming a list keeps the board view or sort order
+- Ticking an item from an out-of-date page, or on two devices at once, no longer unticks it
+- Re-adding an item you still need to buy by typing its name no longer resets its quantity to 1
+- The unit and category last used for an item are remembered when it is added by name alone
+- Names with accented capitals, such as Äpfel, are found by suggestions and duplicate detection
+- Renaming a shopping item to a name already on the list is refused instead of creating a duplicate
+- A task with only an end date now shows it, and editing a task no longer erases a deadline that was set through the API as a timestamp
+- Suggestions no longer reopen after an item is added, or keep the unit of the previous suggestion
+- Failed actions now show a message, and database problems are logged instead of appearing as "not found"
+
+**Changed**
+
+- Everything the page needs is now included in the add-on, so it works without internet access and behind ad blockers
+- Stalled connections are dropped, requests over 1 MB are refused, and stopping the add-on lets requests in progress finish
+
+**REST API**
+
+- Set tags with `tag_ids` when creating or updating a todo or shopping item
+- `item_count` and `done_count` are now correct when fetching a single list; they were always 0
+- Deadlines and dates must be a date or timestamp and are stored as `YYYY-MM-DD`; anything else returns 400
+- An unknown list returns 404, including for its items, which used to return an empty list; an unknown category or tag returns 400 instead of 500
+- Renaming a shopping item to a name already on the list returns 409
+
 ## 1.2.1
 
 - Fixed dragging on the board selecting text instead of moving the card: after an update, a browser or a caching proxy in front of Home Assistant could keep using the previous version's scripts. Script and style links now change with every release, so the current version is always loaded

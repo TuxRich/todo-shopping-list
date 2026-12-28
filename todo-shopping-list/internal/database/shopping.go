@@ -48,12 +48,17 @@ func (db *DB) GetShoppingList(id int64) (*ShoppingList, error) {
 	var catName, catColor, catIcon sql.NullString
 	err := db.conn.QueryRow(`
 		SELECT sl.id, sl.name, sl.category_id, sl.created_at, sl.updated_at,
-			c.id, c.name, c.color, c.icon
+			c.id, c.name, c.color, c.icon,
+			COUNT(si.id) AS item_count,
+			COUNT(CASE WHEN si.purchased = 1 THEN 1 END) AS done_count
 		FROM shopping_lists sl
 		LEFT JOIN categories c ON sl.category_id = c.id
-		WHERE sl.id = ?`, id).
+		LEFT JOIN shopping_items si ON si.list_id = sl.id
+		WHERE sl.id = ?
+		GROUP BY sl.id`, id).
 		Scan(&l.ID, &l.Name, &l.CategoryID, &l.CreatedAt, &l.UpdatedAt,
-			&catIDInt, &catName, &catColor, &catIcon)
+			&catIDInt, &catName, &catColor, &catIcon,
+			&l.ItemCount, &l.DoneCount)
 	if err != nil {
 		return nil, fmt.Errorf("get shopping list %d: %w", id, err)
 	}
@@ -210,7 +215,7 @@ func (db *DB) FindShoppingItemByName(listID int64, name string) (*ShoppingItem, 
 			c.id, c.name, c.color, c.icon
 		FROM shopping_items si
 		LEFT JOIN categories c ON si.category_id = c.id
-		WHERE si.list_id = ? AND LOWER(si.name) = LOWER(?)`, listID, name).
+		WHERE si.list_id = ? AND unicode_lower(si.name) = unicode_lower(?)`, listID, name).
 		Scan(&item.ID, &item.ListID, &item.Name, &item.Quantity, &item.Unit,
 			&item.Purchased, &item.CategoryID, &item.SortOrder, &item.CreatedAt, &item.UpdatedAt,
 			&catIDInt, &catName, &catColor, &catIcon)
@@ -226,33 +231,38 @@ func (db *DB) FindShoppingItemByName(listID int64, name string) (*ShoppingItem, 
 	return &item, nil
 }
 
-// ReactivateShoppingItem un-purchases an item that is already on the list and
-// applies the new quantity. A blank unit keeps the stored one, so re-adding an
-// item from the quick-add form (which has no unit filled in) does not wipe it.
-func (db *DB) ReactivateShoppingItem(id int64, quantity int, unit string) error {
+// ReactivateShoppingItem un-purchases an item that is already on the list. It
+// changes only what was given: a quantity below 1, a blank unit, a nil category
+// and nil tags keep the stored value, so re-adding an item by typing just its
+// name does not wipe it. An item that was bought starts again from quantity 1.
+func (db *DB) ReactivateShoppingItem(id int64, quantity int, unit string, categoryID *int64, tagIDs []int64) error {
 	item, err := db.GetShoppingItem(id)
 	if err != nil {
 		return fmt.Errorf("reactivate shopping item %d: %w", id, err)
 	}
-	if unit == "" {
-		unit = item.Unit
+	if quantity >= 1 {
+		item.Quantity = quantity
+	} else if item.Purchased {
+		item.Quantity = 1
 	}
-
-	now := time.Now()
-	if _, err := db.conn.Exec(`
-		UPDATE shopping_items SET purchased = 0, quantity = ?, unit = ?, updated_at = ? WHERE id = ?`,
-		quantity, unit, now, id); err != nil {
-		return fmt.Errorf("reactivate shopping item: %w", err)
+	if unit != "" {
+		item.Unit = unit
 	}
+	if categoryID != nil {
+		item.CategoryID = categoryID
+	}
+	item.Purchased = false
 
-	db.conn.Exec("UPDATE shopping_lists SET updated_at = ? WHERE id = ?", now, item.ListID)
-
-	db.recordShoppingHistory(item.Name, unit, quantity, item.CategoryID)
-	return nil
-}
-
-func (db *DB) CreateShoppingItem(item *ShoppingItem) error {
-	if err := createShoppingItem(db.conn, item); err != nil {
+	err = db.inTx(func(tx *sql.Tx) error {
+		if err := updateShoppingItem(tx, item); err != nil {
+			return err
+		}
+		if tagIDs == nil {
+			return nil
+		}
+		return setShoppingItemTags(tx, item.ID, tagIDs)
+	})
+	if err != nil {
 		return err
 	}
 	db.recordShoppingHistory(item.Name, item.Unit, item.Quantity, item.CategoryID)
@@ -277,6 +287,11 @@ func (db *DB) CreateShoppingItemWithTags(item *ShoppingItem, tagIDs []int64) err
 }
 
 func createShoppingItem(q querier, item *ShoppingItem) error {
+	if item.CategoryID == nil {
+		// Best-effort: use the category this item had last time, if any.
+		q.QueryRow("SELECT category_id FROM shopping_history WHERE unicode_lower(name) = unicode_lower(?)", item.Name).Scan(&item.CategoryID)
+	}
+
 	now := time.Now()
 	var maxOrder int
 	q.QueryRow("SELECT COALESCE(MAX(sort_order), 0) FROM shopping_items WHERE list_id = ?", item.ListID).Scan(&maxOrder)
@@ -330,14 +345,14 @@ func updateShoppingItem(q querier, item *ShoppingItem) error {
 	return nil
 }
 
-// ToggleShoppingItem flips the purchased flag and counts as activity on the
-// list. It stamps time.Now() like every other write, rather than SQLite's
-// CURRENT_TIMESTAMP, so updated_at is stored in one consistent format.
-func (db *DB) ToggleShoppingItem(id int64) error {
+// SetShoppingItemPurchased ticks or unticks an item and counts as activity on
+// the list. It sets the state asked for rather than flipping the stored one, so
+// a tick from an out-of-date page cannot undo someone else's.
+func (db *DB) SetShoppingItemPurchased(id int64, purchased bool) error {
 	now := time.Now()
 	if _, err := db.conn.Exec(`
-		UPDATE shopping_items SET purchased = NOT purchased, updated_at = ? WHERE id = ?`, now, id); err != nil {
-		return fmt.Errorf("toggle shopping item: %w", err)
+		UPDATE shopping_items SET purchased = ?, updated_at = ? WHERE id = ?`, purchased, now, id); err != nil {
+		return fmt.Errorf("set shopping item purchased: %w", err)
 	}
 
 	db.conn.Exec(`UPDATE shopping_lists SET updated_at = ?
@@ -371,7 +386,7 @@ func setShoppingItemTags(q querier, itemID int64, tagIDs []int64) error {
 			placeholders[i] = "(?, ?)"
 			args = append(args, itemID, tid)
 		}
-		query := "INSERT INTO shopping_item_tags (shopping_item_id, tag_id) VALUES " + strings.Join(placeholders, ", ")
+		query := "INSERT OR IGNORE INTO shopping_item_tags (shopping_item_id, tag_id) VALUES " + strings.Join(placeholders, ", ")
 		if _, err := q.Exec(query, args...); err != nil {
 			return fmt.Errorf("insert shopping item tags: %w", err)
 		}
@@ -379,13 +394,15 @@ func setShoppingItemTags(q querier, itemID int64, tagIDs []int64) error {
 	return nil
 }
 
+// recordShoppingHistory remembers what was last used for an item. A blank unit
+// or missing category keeps the remembered one.
 func (db *DB) recordShoppingHistory(name, unit string, quantity int, categoryID *int64) {
 	normalized := strings.ToLower(strings.TrimSpace(name))
 	var existingID int64
-	err := db.conn.QueryRow("SELECT id FROM shopping_history WHERE LOWER(name) = ?", normalized).Scan(&existingID)
+	err := db.conn.QueryRow("SELECT id FROM shopping_history WHERE unicode_lower(name) = ?", normalized).Scan(&existingID)
 	if err == nil {
 		db.conn.Exec(`UPDATE shopping_history SET use_count = use_count + 1, last_used = CURRENT_TIMESTAMP,
-			default_quantity = ?, unit = ?, category_id = ? WHERE id = ?`,
+			default_quantity = ?, unit = COALESCE(NULLIF(?, ''), unit), category_id = COALESCE(?, category_id) WHERE id = ?`,
 			quantity, unit, categoryID, existingID)
 	} else {
 		db.conn.Exec(`INSERT INTO shopping_history (name, unit, default_quantity, category_id, use_count, last_used)
@@ -398,7 +415,7 @@ func (db *DB) SearchShoppingHistory(query string) ([]ShoppingHistory, error) {
 	rows, err := db.conn.Query(`
 		SELECT id, name, unit, default_quantity, category_id, use_count, last_used
 		FROM shopping_history
-		WHERE LOWER(name) LIKE ?
+		WHERE unicode_lower(name) LIKE ?
 		ORDER BY use_count DESC, last_used DESC
 		LIMIT 20`, "%"+strings.ToLower(query)+"%")
 	if err != nil {

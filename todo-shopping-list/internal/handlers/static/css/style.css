@@ -50,3 +50,20 @@ select option {
     user-select: none;
     -webkit-touch-callout: none;
 }
+
+/* Tag pickers: the surrounding label toggles the hidden checkbox, and the chip
+   only reflects its state, so what is highlighted is always what gets saved. */
+.tag-chip {
+    border-color: var(--tag-color);
+    color: var(--tag-color);
+}
+
+.tag-toggle:checked + .tag-chip {
+    background-color: var(--tag-color);
+    color: white;
+}
+
+.tag-toggle:focus-visible + .tag-chip {
+    outline: 2px solid #89B4FA;
+    outline-offset: 2px;
+}

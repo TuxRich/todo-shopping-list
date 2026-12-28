@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log"
@@ -67,6 +69,14 @@ func NewRouter(db *database.DB) http.Handler {
 			}
 			return *s
 		},
+		// dateInput is derefStr for date inputs, which show a stored
+		// timestamp as empty and would then erase it on save.
+		"dateInput": func(s *string) string {
+			if err := normalizeDate("", &s); err != nil || s == nil {
+				return ""
+			}
+			return *s
+		},
 		"derefInt64": func(i *int64) int64 {
 			if i == nil {
 				return 0
@@ -102,6 +112,7 @@ func NewRouter(db *database.DB) http.Handler {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Compress(5))
+	r.Use(middleware.RequestSize(1 << 20))
 	r.Use(ingressMiddleware)
 
 	r.Handle("/static/*", http.StripPrefix("/static/", http.FileServer(http.FS(staticContent))))
@@ -118,7 +129,6 @@ func NewRouter(db *database.DB) http.Handler {
 		r.Get("/items/{itemID}", h.handleGetTodoItemEdit)
 		r.Put("/items/{itemID}", h.handleUpdateTodoItem)
 		r.Delete("/items/{itemID}", h.handleDeleteTodoItem)
-		r.Post("/items/{itemID}/toggle", h.handleToggleTodoItem)
 		r.Post("/items/{itemID}/status", h.handleSetTodoItemStatus)
 		r.Put("/items/{itemID}/tags", h.handleSetTodoItemTags)
 		r.Post("/{id}/reorder", h.handleReorderTodoItems)
@@ -134,7 +144,7 @@ func NewRouter(db *database.DB) http.Handler {
 		r.Get("/items/{itemID}", h.handleGetShoppingItemEdit)
 		r.Put("/items/{itemID}", h.handleUpdateShoppingItem)
 		r.Delete("/items/{itemID}", h.handleDeleteShoppingItem)
-		r.Post("/items/{itemID}/toggle", h.handleToggleShoppingItem)
+		r.Post("/items/{itemID}/purchased", h.handleSetShoppingItemPurchased)
 		r.Put("/items/{itemID}/tags", h.handleSetShoppingItemTags)
 		r.Post("/{id}/reorder", h.handleReorderShoppingItems)
 		r.Get("/history/search", h.handleSearchShoppingHistory)
@@ -243,6 +253,38 @@ func redirectURL(r *http.Request, path string) string {
 	return getIngressPath(r) + path
 }
 
+// lookupError reports whether a single-row lookup failed, writing a 404 when
+// the row does not exist and treating anything else as a database error.
+func lookupError(w http.ResponseWriter, err error, notFound string) bool {
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, notFound, http.StatusNotFound)
+		return true
+	}
+	return dbError(w, err)
+}
+
+// navigate sends the browser to path after a change that leaves the current
+// page. htmx follows a plain redirect without updating the address bar, so its
+// requests get HX-Location, which loads the page and pushes its URL.
+func navigate(w http.ResponseWriter, r *http.Request, path string) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Location", redirectURL(r, path))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	http.Redirect(w, r, redirectURL(r, path), http.StatusSeeOther)
+}
+
+// reload redirects back to the page at path after an in-place edit. The address
+// bar is already right, so this only carries over the page's query parameter
+// key, keeping the view or sort order the address bar still shows.
+func reload(w http.ResponseWriter, r *http.Request, path, key string) {
+	if v := pageParam(r, key); v != "" {
+		path += "?" + url.Values{key: {v}}.Encode()
+	}
+	http.Redirect(w, r, redirectURL(r, path), http.StatusSeeOther)
+}
+
 // requiredField returns the trimmed value of a form field. When the field is
 // empty it writes a 400 and reports false, so a browser that skips the client
 // side "required" check cannot store a blank record.
@@ -281,10 +323,17 @@ func formTagIDs(r *http.Request) []int64 {
 	return ids
 }
 
-// dbError reports whether err is non-nil, writing a 500 and logging the cause.
+const unknownIDMsg = "Unknown list, category or tag"
+
+// dbError reports whether err is non-nil, writing a 500 and logging the cause,
+// or a 400 when the request referred to something that does not exist.
 func dbError(w http.ResponseWriter, err error) bool {
 	if err == nil {
 		return false
+	}
+	if database.IsForeignKeyError(err) {
+		http.Error(w, unknownIDMsg, http.StatusBadRequest)
+		return true
 	}
 	log.Printf("database error: %v", err)
 	http.Error(w, "Database error", http.StatusInternalServerError)

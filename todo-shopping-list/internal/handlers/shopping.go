@@ -45,14 +45,13 @@ func (h *Handler) handleCreateShoppingList(w http.ResponseWriter, r *http.Reques
 	if dbError(w, h.db.CreateShoppingList(list)) {
 		return
 	}
-	http.Redirect(w, r, redirectURL(r, "/shopping/"+strconv.FormatInt(list.ID, 10)), http.StatusSeeOther)
+	navigate(w, r, "/shopping/"+strconv.FormatInt(list.ID, 10))
 }
 
 func (h *Handler) handleShoppingDetail(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	list, err := h.db.GetShoppingList(id)
-	if err != nil {
-		http.Error(w, "List not found", http.StatusNotFound)
+	if lookupError(w, err, "List not found") {
 		return
 	}
 	sort := r.URL.Query().Get("sort")
@@ -72,6 +71,7 @@ func (h *Handler) handleShoppingDetail(w http.ResponseWriter, r *http.Request) {
 		"ActiveNav":  "shopping",
 		"Title":      list.Name,
 		"List":       list,
+		"ListID":     id,
 		"Items":      items,
 		"Categories": categories,
 		"Tags":       tags,
@@ -97,7 +97,7 @@ func (h *Handler) handleUpdateShoppingList(w http.ResponseWriter, r *http.Reques
 	if dbError(w, h.db.UpdateShoppingList(list)) {
 		return
 	}
-	http.Redirect(w, r, redirectURL(r, "/shopping/"+strconv.FormatInt(id, 10)), http.StatusSeeOther)
+	reload(w, r, "/shopping/"+strconv.FormatInt(id, 10), "sort")
 }
 
 func (h *Handler) handleDeleteShoppingList(w http.ResponseWriter, r *http.Request) {
@@ -105,11 +105,14 @@ func (h *Handler) handleDeleteShoppingList(w http.ResponseWriter, r *http.Reques
 	if dbError(w, h.db.DeleteShoppingList(id)) {
 		return
 	}
-	http.Redirect(w, r, redirectURL(r, "/shopping"), http.StatusSeeOther)
+	navigate(w, r, "/shopping")
 }
 
 func (h *Handler) handleCreateShoppingItem(w http.ResponseWriter, r *http.Request) {
 	listID, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if _, err := h.db.GetShoppingList(listID); lookupError(w, err, "List not found") {
+		return
+	}
 	r.ParseForm()
 	name, ok := requiredField(w, r, "name", "Name")
 	if !ok {
@@ -120,18 +123,6 @@ func (h *Handler) handleCreateShoppingItem(w http.ResponseWriter, r *http.Reques
 		qty = 1
 	}
 	unit := strings.TrimSpace(r.FormValue("unit"))
-
-	existing, err := h.db.FindShoppingItemByName(listID, name)
-	if dbError(w, err) {
-		return
-	}
-	if existing != nil {
-		if dbError(w, h.db.ReactivateShoppingItem(existing.ID, qty, unit)) {
-			return
-		}
-		h.renderShoppingItems(w, r, listID)
-		return
-	}
 
 	item := &database.ShoppingItem{
 		ListID:   listID,
@@ -145,6 +136,22 @@ func (h *Handler) handleCreateShoppingItem(w http.ResponseWriter, r *http.Reques
 			item.CategoryID = &cid
 		}
 	}
+
+	existing, err := h.db.FindShoppingItemByName(listID, name)
+	if dbError(w, err) {
+		return
+	}
+	if existing != nil {
+		if qty == 1 {
+			qty = 0 // the form's default, so not something the user asked for
+		}
+		if dbError(w, h.db.ReactivateShoppingItem(existing.ID, qty, unit, item.CategoryID, formTagIDs(r))) {
+			return
+		}
+		h.renderShoppingItems(w, r, listID)
+		return
+	}
+
 	if dbError(w, h.db.CreateShoppingItemWithTags(item, formTagIDs(r))) {
 		return
 	}
@@ -155,8 +162,7 @@ func (h *Handler) handleCreateShoppingItem(w http.ResponseWriter, r *http.Reques
 func (h *Handler) handleGetShoppingItemEdit(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetShoppingItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	categories, err := h.db.GetCategories()
@@ -183,8 +189,7 @@ func (h *Handler) handleUpdateShoppingItem(w http.ResponseWriter, r *http.Reques
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 
 	item, err := h.db.GetShoppingItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 
@@ -192,6 +197,16 @@ func (h *Handler) handleUpdateShoppingItem(w http.ResponseWriter, r *http.Reques
 	name, ok := requiredField(w, r, "name", "Name")
 	if !ok {
 		return
+	}
+	if name != item.Name {
+		existing, err := h.db.FindShoppingItemByName(item.ListID, name)
+		if dbError(w, err) {
+			return
+		}
+		if existing != nil && existing.ID != item.ID {
+			http.Error(w, "An item with that name is already on the list", http.StatusConflict)
+			return
+		}
 	}
 	item.Name = name
 	qty, _ := strconv.Atoi(r.FormValue("quantity"))
@@ -220,8 +235,7 @@ func (h *Handler) handleUpdateShoppingItem(w http.ResponseWriter, r *http.Reques
 func (h *Handler) handleDeleteShoppingItem(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetShoppingItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	if dbError(w, h.db.DeleteShoppingItem(itemID)) {
@@ -230,14 +244,18 @@ func (h *Handler) handleDeleteShoppingItem(w http.ResponseWriter, r *http.Reques
 	h.renderShoppingItems(w, r, item.ListID)
 }
 
-func (h *Handler) handleToggleShoppingItem(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleSetShoppingItemPurchased(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetShoppingItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
-	if dbError(w, h.db.ToggleShoppingItem(itemID)) {
+	purchased, err := strconv.ParseBool(r.FormValue("purchased"))
+	if err != nil {
+		http.Error(w, "Invalid purchased value", http.StatusBadRequest)
+		return
+	}
+	if dbError(w, h.db.SetShoppingItemPurchased(itemID, purchased)) {
 		return
 	}
 	h.renderShoppingItems(w, r, item.ListID)
@@ -246,8 +264,7 @@ func (h *Handler) handleToggleShoppingItem(w http.ResponseWriter, r *http.Reques
 func (h *Handler) handleSetShoppingItemTags(w http.ResponseWriter, r *http.Request) {
 	itemID, _ := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
 	item, err := h.db.GetShoppingItem(itemID)
-	if err != nil {
-		http.Error(w, "Item not found", http.StatusNotFound)
+	if lookupError(w, err, "Item not found") {
 		return
 	}
 	r.ParseForm()
@@ -296,8 +313,9 @@ func (h *Handler) renderShoppingItems(w http.ResponseWriter, r *http.Request, li
 		return
 	}
 	h.renderPartial(w, "shopping-items-list", map[string]interface{}{
-		"Items": items,
-		"Tags":  tags,
-		"Sort":  sort,
+		"ListID": listID,
+		"Items":  items,
+		"Tags":   tags,
+		"Sort":   sort,
 	})
 }

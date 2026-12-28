@@ -19,14 +19,14 @@ A web-based todo and shopping list manager built in Go with SQLite, designed as 
 - Items with optional deadlines and date ranges
 - Mark tasks as To do, In progress, or Done
 - Board view: To do, In progress, and Done columns side by side, with drag and drop between them
-- Tag items for easy filtering
+- Tag items with colored labels
 - Drag-and-drop reordering
 
 **Shopping Lists**
 - Item quantity and unit tracking
 - Quick re-add from purchase history (autocomplete search)
 - Duplicate detection: re-adding an existing item unchecks it instead
-- Sort by name or manual order
+- Sort by name, category, or manual order
 - Item count shown on list overview
 
 **General**
@@ -68,3 +68,5 @@ All endpoints return JSON. Base path: `/api/v1/`
 | GET/PUT/DELETE | `/api/v1/tags/:id` | Get / update / delete a tag |
 
 Todo items have a `status` of `todo`, `in_progress`, or `done`. The older `completed` flag is still accepted and kept in sync: `true` means done.
+
+Send `tag_ids`, a list of tag IDs, when creating or updating a todo or shopping item to set its tags. An update without it leaves the tags as they are.

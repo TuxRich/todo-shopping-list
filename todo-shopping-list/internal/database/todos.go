@@ -48,12 +48,17 @@ func (db *DB) GetTodoList(id int64) (*TodoList, error) {
 	var catName, catColor, catIcon sql.NullString
 	err := db.conn.QueryRow(`
 		SELECT tl.id, tl.name, tl.category_id, tl.created_at, tl.updated_at,
-			c.id, c.name, c.color, c.icon
+			c.id, c.name, c.color, c.icon,
+			COUNT(ti.id) AS item_count,
+			COUNT(CASE WHEN ti.completed = 1 THEN 1 END) AS done_count
 		FROM todo_lists tl
 		LEFT JOIN categories c ON tl.category_id = c.id
-		WHERE tl.id = ?`, id).
+		LEFT JOIN todo_items ti ON ti.list_id = tl.id
+		WHERE tl.id = ?
+		GROUP BY tl.id`, id).
 		Scan(&l.ID, &l.Name, &l.CategoryID, &l.CreatedAt, &l.UpdatedAt,
-			&catIDInt, &catName, &catColor, &catIcon)
+			&catIDInt, &catName, &catColor, &catIcon,
+			&l.ItemCount, &l.DoneCount)
 	if err != nil {
 		return nil, fmt.Errorf("get todo list %d: %w", id, err)
 	}
@@ -174,10 +179,6 @@ func (db *DB) GetTodoItem(id int64) (*TodoItem, error) {
 	return &item, nil
 }
 
-func (db *DB) CreateTodoItem(item *TodoItem) error {
-	return createTodoItem(db.conn, item)
-}
-
 // CreateTodoItemWithTags inserts the item and its tags in one transaction, so
 // a failed tag write cannot leave an untagged item behind.
 func (db *DB) CreateTodoItemWithTags(item *TodoItem, tagIDs []int64) error {
@@ -251,28 +252,6 @@ func updateTodoItem(q querier, item *TodoItem) error {
 	return nil
 }
 
-// ToggleTodoItem ticks an item done, or reopens a done item as todo. An
-// in-progress item is ticked straight to done. It counts as activity on the
-// list, and stamps time.Now() like every other write, rather than SQLite's
-// CURRENT_TIMESTAMP, so updated_at is stored in one consistent format.
-func (db *DB) ToggleTodoItem(id int64) error {
-	now := time.Now()
-	// Every expression on the right-hand side sees the row's old values, so
-	// both CASEs test the status as it was before this update.
-	if _, err := db.conn.Exec(`
-		UPDATE todo_items SET
-			status = CASE WHEN status = 'done' THEN 'todo' ELSE 'done' END,
-			completed = CASE WHEN status = 'done' THEN 0 ELSE 1 END,
-			updated_at = ?
-		WHERE id = ?`, now, id); err != nil {
-		return fmt.Errorf("toggle todo item: %w", err)
-	}
-
-	db.conn.Exec(`UPDATE todo_lists SET updated_at = ?
-		WHERE id = (SELECT list_id FROM todo_items WHERE id = ?)`, now, id)
-	return nil
-}
-
 // SetTodoItemStatus moves an item to status, keeping completed in step, and
 // counts as activity on the list.
 func (db *DB) SetTodoItemStatus(id int64, status string) error {
@@ -317,7 +296,7 @@ func setTodoItemTags(q querier, itemID int64, tagIDs []int64) error {
 			placeholders[i] = "(?, ?)"
 			args = append(args, itemID, tid)
 		}
-		query := "INSERT INTO todo_item_tags (todo_item_id, tag_id) VALUES " + strings.Join(placeholders, ", ")
+		query := "INSERT OR IGNORE INTO todo_item_tags (todo_item_id, tag_id) VALUES " + strings.Join(placeholders, ", ")
 		if _, err := q.Exec(query, args...); err != nil {
 			return fmt.Errorf("insert todo item tags: %w", err)
 		}

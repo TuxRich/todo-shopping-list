@@ -50,10 +50,8 @@
                 <div class="flex flex-wrap gap-1">
                     {{range .Tags}}
                     <label class="inline-flex items-center">
-                        <input type="checkbox" name="tag_ids" value="{{.ID}}" class="sr-only peer">
-                        <span class="px-2 py-0.5 rounded-full text-xs cursor-pointer border peer-checked:text-white transition-colors"
-                            style="border-color: {{.Color}}; color: {{.Color}}"
-                            onclick="this.previousElementSibling.checked = !this.previousElementSibling.checked; this.style.backgroundColor = this.previousElementSibling.checked ? '{{.Color}}' : 'transparent'; this.style.color = this.previousElementSibling.checked ? 'white' : '{{.Color}}'">
+                        <input type="checkbox" name="tag_ids" value="{{.ID}}" class="tag-toggle sr-only">
+                        <span class="tag-chip px-2 py-0.5 rounded-full text-xs cursor-pointer border transition-colors" style="--tag-color: {{.Color}}">
                             {{.Name}}
                         </span>
                     </label>
